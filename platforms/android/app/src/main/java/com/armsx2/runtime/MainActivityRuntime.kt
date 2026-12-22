@@ -57,6 +57,9 @@ import com.armsx2.FilenameParser
 import com.armsx2.GameInfo
 import com.armsx2.PlayTime
 import com.armsx2.TeknoParrotInputPage
+import com.armsx2.TeknoParrotMappedInput
+import com.armsx2.ui.touch.TeknoParrotArcadeInput
+import com.teknogods.input.MappedGamepads
 import com.armsx2.events.TestResult
 import com.armsx2.input.ControllerMappings
 import com.armsx2.input.SoftKeyboard
@@ -125,6 +128,7 @@ val vifTests = mutableStateOf("")
 val eeSeqTests = mutableStateOf("")
 
 open class MainActivityRuntime : ComponentActivity() {
+    private var mappedGamepads: MappedGamepads? = null
     private var lastUiNavCode = 0
     private var lastUiNavAt = 0L
     private var lastUiNavWasAxis = false
@@ -1764,15 +1768,42 @@ open class MainActivityRuntime : ComponentActivity() {
             return false
 
         val root = teknoParrotDataRoot()
+        mappedGamepads?.pause()
+        mappedGamepads = null
+        TeknoParrotArcadeInput.touchEnabled = intent?.getBooleanExtra("touchControls", true) ?: true
         val requested = intent?.getStringExtra(EXTRA_TEKNOPARROT_INPUT_PAGE_PATH)
             ?.takeIf { it.isNotBlank() }
         val page = requested?.let(::File)
             ?: File(File(root, "bridge"), "TeknoParrot_JvsState.page")
 
         return runCatching {
+            val custom = intent != null && !intent.getStringArrayExtra("gamepadBindings").isNullOrEmpty()
+            if (custom) require(page.canonicalFile.parentFile == File(root, "bridge").canonicalFile)
             TeknoParrotInputPage.prepare(page)
             ParcelFileDescriptor.open(page, ParcelFileDescriptor.MODE_READ_WRITE).use { descriptor ->
                 val mapped = NativeApp.setTeknoParrotInputPageFd(descriptor.fd)
+                if (mapped && custom && intent != null) {
+                    val input = TeknoParrotMappedInput(
+                        page,
+                        lightgun = TeknoParrotArcadeInput.isLightgunGame(teknoParrotGameId, teknoParrotProfileName),
+                        rotatedGun = teknoParrotGameId in setOf("NM00012", "NM00021", "NM00032"),
+                        drums = TeknoParrotArcadeInput.isDrumGame(teknoParrotGameId),
+                        relativeSensitivity = intent.getIntArrayExtra("relativeSensitivity"),
+                        onGunAim = TeknoParrotArcadeInput::resumeMappedAim,
+                    )
+                    val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                    val aim = object : Runnable {
+                        var running = false
+                        override fun run() {
+                            running = input.moveRelative()
+                            if (running) handler.postDelayed(this, 32L)
+                        }
+                    }
+                    mappedGamepads = MappedGamepads.create(this, intent) { frame ->
+                        input.publish(frame)
+                        if (!aim.running) aim.run()
+                    }
+                }
                 println(
                     "@@TPUI_INPUT_PAGE@@ mapped=${if (mapped) 1 else 0} " +
                         "path=${page.absolutePath}"
@@ -2475,6 +2506,8 @@ open class MainActivityRuntime : ComponentActivity() {
                         val frontendOwnsFocus = WindowImpl.frontendCovers ||
                             eState.value != EmuState.RUNNING
                         androidx.compose.runtime.LaunchedEffect(frontendOwnsFocus) {
+                            // Releases while menus own the pad never reach cabinet motion dispatch.
+                            if (frontendOwnsFocus) mappedGamepads?.clear()
                             val sv = surface.value
                             if (frontendOwnsFocus) {
                                 sv?.isFocusableInTouchMode = false
@@ -2637,6 +2670,14 @@ open class MainActivityRuntime : ComponentActivity() {
             event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
             NativeApp.sRumbleDeviceId = event.deviceId
         }
+        mappedGamepads?.let {
+            if (eState.value == EmuState.RUNNING && !WindowImpl.frontendCovers) {
+                if (it.key(event)) return true
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                // A release while the menu is up must not leave a cabinet button held.
+                it.key(event)
+            }
+        }
         // Controller-input diagnostic (ARMSX2_JOYCON): dump the device once + this key.
         logControllerDeviceOnce(event.deviceId)
         logControllerKey(event)
@@ -2774,7 +2815,7 @@ open class MainActivityRuntime : ComponentActivity() {
         // Route physical controller buttons into the same JVS overlay producer
         // as the touch surface. Back remains the session/menu key above, and
         // frontend screens retain ownership through the frontendCovers gate.
-        if (teknoParrotCompanionMode &&
+        if (teknoParrotCompanionMode && mappedGamepads == null &&
             eState.value == EmuState.RUNNING &&
             !WindowImpl.frontendCovers
         ) {
@@ -3441,7 +3482,8 @@ open class MainActivityRuntime : ComponentActivity() {
             (ev.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
                 ev.isFromSource(InputDevice.SOURCE_GAMEPAD))
         ) {
-            handleTeknoParrotArcadeMotion(ev)
+            val mapped = mappedGamepads
+            if (mapped == null) handleTeknoParrotArcadeMotion(ev) else mapped.motion(ev)
             return true
         }
         if (eState.value == EmuState.RUNNING) {
@@ -4670,7 +4712,13 @@ open class MainActivityRuntime : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) mappedGamepads?.clear()
+    }
+
     override fun onPause() {
+        mappedGamepads?.pause()
         // DS-lid-style chime when the SCREEN is going off (device sleeping) — gated on isInteractive
         // so a plain background (home / recents, screen still on) stays silent. Fires before we pause
         // audio below so the blip is heard as the device sleeps.
@@ -4704,6 +4752,7 @@ open class MainActivityRuntime : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        mappedGamepads?.resume()
         // Woke from a real sleep (paired with the onPause sleep chime): play the wake chime + a brief
         // top-left "Welcome Back!". A plain background return never set wasAsleep, so this only fires
         // after an actual screen-off sleep.
@@ -4738,10 +4787,13 @@ open class MainActivityRuntime : ComponentActivity() {
             return
         }
         attachTeknoParrotInputPage(intent)
+        mappedGamepads?.resume()
         handleExternalLaunchIntent(intent)
     }
 
     override fun onDestroy() {
+        mappedGamepads?.pause()
+        mappedGamepads = null
         getSystemService(android.hardware.input.InputManager::class.java)
             ?.unregisterInputDeviceListener(inputDeviceListener)
         // On a CONFIGURATION-driven recreate (e.g. Samsung DeX moving the activity to

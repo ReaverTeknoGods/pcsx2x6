@@ -57,7 +57,7 @@ fun TeknoParrotArcadeControlsOverlay() {
     val profileName = MainActivityRuntime.teknoParrotProfileName
     val running = MainActivityRuntime.eState.value == EmuState.RUNNING ||
         MainActivityRuntime.eState.value == EmuState.PAUSED
-    if (!running ||
+    if (!running || !TeknoParrotArcadeInput.touchEnabled ||
         TouchControls.visibilityMode.intValue == 0 ||
         !TouchControls.visible.value ||
         WindowImpl.overlayVisible.value ||
@@ -303,6 +303,7 @@ private fun LightgunAimSurface(gameId: String, modifier: Modifier) {
                     )
                 }
 
+                TeknoParrotArcadeInput.touchAimReleased = false
                 updateAim(pointerDown.position)
                 TeknoParrotArcadeInput.set(trigger, true)
                 pointerDown.consume()
@@ -319,6 +320,7 @@ private fun LightgunAimSurface(gameId: String, modifier: Modifier) {
                     }
                 } finally {
                     TeknoParrotArcadeInput.set(trigger, false)
+                    TeknoParrotArcadeInput.touchAimReleased = true
                 }
             }
         },
@@ -326,6 +328,19 @@ private fun LightgunAimSurface(gameId: String, modifier: Modifier) {
 }
 
 object TeknoParrotArcadeInput {
+    var touchEnabled by mutableStateOf(true)
+    internal var touchAimReleased = false
+
+    // ACJV keeps a touched gun position until the overlay axes are released.
+    // Keep that position for touch-only play, and let a new physical movement
+    // take over after the gesture ends. Do not clear buttons or menu input.
+    internal fun resumeMappedAim() {
+        if (!touchAimReleased) return
+        touchAimReleased = false
+        setAxis(AXIS_STEER, 0f, active = false)
+        setAxis(AXIS_GAS, 0f, active = false)
+    }
+
     const val COIN = 0
     const val START = 1
     const val UP = 2
