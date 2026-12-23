@@ -170,6 +170,7 @@
     />
   </Target>
     <Target Name="QtCopyPDBs"
+    Condition="'$(IsReleaseBuild)' != 'true'"
     AfterTargets="Build"
     Inputs="@(QtPDBs);@(QtPluginPDBs)"
     Outputs="@(QtPDBs -> '$(QtBinaryOutputDir)%(RecursiveDir)%(Filename)%(Extension)');@(QtPluginPDBsDest)">

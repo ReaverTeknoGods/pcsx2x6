@@ -40,6 +40,7 @@
     <AgilityDLLs Condition="Exists('$(DepsBinDir)D3D12\d3d12SDKLayers.dll')" Include="$(DepsBinDir)D3D12\d3d12SDKLayers.dll" />
   </ItemGroup>
   <Target Name="DepsListPDBs"
+    Condition="'$(IsReleaseBuild)' != 'true'"
     AfterTargets="Build">
     <ItemGroup>
       <DepsPDBs Include="@(DepsDLLs -> '%(RelativeDir)%(Filename).pdb')" Condition="Exists('%(RelativeDir)%(Filename).pdb')" />
@@ -57,6 +58,7 @@
     />
   </Target>
   <Target Name="DepsCopyPDB"
+    Condition="'$(IsReleaseBuild)' != 'true'"
     AfterTargets="Build"
     Inputs="@(DepsPDBs)"
     Outputs="@(DepsPDBs -> '$(OutDir)%(RecursiveDir)%(Filename)%(Extension)')">

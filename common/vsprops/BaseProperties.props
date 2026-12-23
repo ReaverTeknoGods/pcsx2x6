@@ -3,5 +3,12 @@
   <PropertyGroup>
     <OutDir Condition="'$(Platform)'!='ARM64'">$(SolutionDir)bin\</OutDir>
     <OutDir Condition="'$(Platform)'=='ARM64'">$(SolutionDir)bin-arm64\</OutDir>
+    <IsReleaseBuild>$(Configuration.ToLowerInvariant().StartsWith('release'))</IsReleaseBuild>
   </PropertyGroup>
+  <!-- Keep release symbols for crash analysis outside the distributable bin directory. -->
+  <ItemDefinitionGroup Condition="'$(IsReleaseBuild)' == 'true'">
+    <Link>
+      <ProgramDatabaseFile>$(IntDir)$(TargetName).pdb</ProgramDatabaseFile>
+    </Link>
+  </ItemDefinitionGroup>
 </Project>
