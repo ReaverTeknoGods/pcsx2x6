@@ -4,13 +4,19 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.MutableLiveData
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
@@ -23,33 +29,30 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class TeknoParrotGameImportActivity : ComponentActivity() {
     private lateinit var status: TextView
+    private lateinit var choose: Button
+    private var pickerPending = false
+
+    // The copy can outlive the current Activity. Reattach to it instead of
+    // showing a second import button while it is replacing the game files.
+    class ImportState : ViewModel() {
+        var started = false
+        val result = MutableLiveData<Result<String>>()
+    }
+
+    private val job by lazy { ViewModelProvider(this)[ImportState::class.java] }
     private val picker =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            // Android can dispatch a cancellation even after launch throws.
+            if (!pickerPending || job.started) return@registerForActivityResult
+            pickerPending = false
             if (uri == null) {
                 finishWithFailure("Game import cancelled.")
                 return@registerForActivityResult
             }
-
-            status.text = "Importing game files… This can take several minutes."
-            Thread {
-                val result = importPackage(uri)
-                runOnUiThread {
-                    if (result.isSuccess) {
-                        val manifestName = result.getOrThrow()
-                        setResult(
-                            Activity.RESULT_OK,
-                            Intent().putExtra(EXTRA_IMPORTED_MANIFEST, manifestName),
-                        )
-                        status.text = "Game files imported."
-                        finish()
-                    } else {
-                        finishWithFailure(
-                            result.exceptionOrNull()?.message
-                                ?: "The selected game package is invalid.",
-                        )
-                    }
-                }
-            }.start()
+            job.started = true
+            showProgress()
+            val result = job.result
+            Thread { result.postValue(importPackage(uri)) }.start()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,6 +64,74 @@ class TeknoParrotGameImportActivity : ComponentActivity() {
             textSize = 18f
             setPadding(32, 24, 32, 24)
         }
+        pickerPending = savedInstanceState?.getBoolean(PICKER_PENDING) == true
+        job.result.observe(this) { result ->
+            if (result.isSuccess) {
+                setResult(
+                    Activity.RESULT_OK,
+                    Intent().putExtra(EXTRA_IMPORTED_MANIFEST, result.getOrThrow()),
+                )
+                status.text = "Game files imported."
+                finish()
+            } else {
+                finishWithFailure(
+                    result.exceptionOrNull()?.message ?: "The selected game package is invalid.",
+                )
+            }
+        }
+        if (job.started) {
+            showProgress()
+            return
+        }
+
+        choose = Button(this).apply {
+            text = "Choose game folder"
+            setOnClickListener { openPicker() }
+        }
+        val cancel = Button(this).apply {
+            setText(android.R.string.cancel)
+            setOnClickListener { finishWithFailure("Game import cancelled.") }
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 32, 32, 32)
+            addView(status)
+            addView(choose)
+            addView(cancel)
+        }
+        setContentView(ScrollView(this).apply { addView(content) })
+        if (savedInstanceState == null) openPicker()
+    }
+
+    private fun openPicker() {
+        choose.isEnabled = false
+        pickerPending = true
+        try {
+            picker.launch(null)
+        } catch (error: RuntimeException) {
+            pickerPending = false
+            choose.isEnabled = true
+            status.text = "Cannot open the folder picker. Check that the system Files app is enabled, then try again."
+            Log.w("TeknoParrotImport", "Unable to open the folder picker", error)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!job.started) choose.isEnabled = true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(PICKER_PENDING, pickerPending)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun showProgress() {
+        status = TextView(this).apply {
+            text = "Importing game files… This can take several minutes."
+            textSize = 18f
+            setPadding(32, 24, 32, 24)
+        }
         setContentView(
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -69,9 +140,6 @@ class TeknoParrotGameImportActivity : ComponentActivity() {
                 addView(ProgressBar(this@TeknoParrotGameImportActivity))
             },
         )
-
-        if (savedInstanceState == null)
-            picker.launch(null)
     }
 
     override fun onDestroy() {
@@ -312,6 +380,7 @@ class TeknoParrotGameImportActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val PICKER_PENDING = "pickerPending"
         private val activeInstances = AtomicInteger()
 
         internal fun isActive(): Boolean = activeInstances.get() > 0
